@@ -18,7 +18,7 @@ _ENV_BOOT_ARGS="${BOOT_ARGS:-}"
 [ -n "$_ENV_VM_SPEC" ] && VM_SPEC="$_ENV_VM_SPEC"
 if [ -n "$_ENV_ROOT_DEV" ]; then
     ROOT_DEV="$_ENV_ROOT_DEV"
-    BOOT_ARGS="${BOOT_ARGS/rd=disk[0-9]*s[0-9]*/$ROOT_DEV}"
+    BOOT_ARGS="$(sed -E "s,rd=disk[0-9]+s[0-9]+,$ROOT_DEV," <<<"$BOOT_ARGS")"
 fi
 [ -n "$_ENV_BOOT_ARGS" ] && BOOT_ARGS="$_ENV_BOOT_ARGS"
 export SYSTEM_SPEC DATA_SPEC PREBOOT_SPEC VM_SPEC
@@ -294,7 +294,7 @@ else
                 exit 1
             fi
             if [ -z "$pad_tmp" ]; then
-                pad_tmp="$(mktemp "${TMPDIR:-/tmp}/kc-pad.XXXXXX.raw")"
+                pad_tmp="$(mktemp "${TMPDIR:-/tmp}/kc-pad.XXXXXX")"
                 cp "$raw_in" "$pad_tmp"
                 src="$pad_tmp"
             fi

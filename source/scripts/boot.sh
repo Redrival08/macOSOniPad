@@ -25,7 +25,7 @@ if [ -z "$RAMDISK_IMG4" ] && [ -f "$BD/ramdisk.img4" ]; then
     RAMDISK_IMG4="$BD/ramdisk.img4"
 fi
 IB="${IPAD_BUILD:?IPAD_BUILD unset}"
-IPAD_FW="$(find "$SCRATCH_DIR/fw/ipad_${IB}" -maxdepth 1 -mindepth 1 -type d -name "${IB}__*" ! -name '._*' | head -n 1)"
+IPAD_FW="$(find "$SCRATCH_DIR/fw/ipad_${IB}" -maxdepth 1 -mindepth 1 -type d -name "${IB}__*" ! -name '._*' 2>/dev/null | head -n 1 || true)"
 SEND_IBSS="${SEND_IBSS:-$REPO/tools/send_ibss.py}"
 
 [ -f "$BD/iBSS.patched.raw" ] || { echo "Missing $BD/iBSS.patched.raw — run scripts/build-bootset.sh"; exit 1; }

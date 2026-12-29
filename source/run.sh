@@ -31,6 +31,7 @@
 #
 # Non-interactive flags:
 #   --uart-secs N    Capture SBU UART for N seconds after bootx (default: 25 ramdisk, 45 macos)
+#                    (boot, boot-from-recovery, ramdisk, macos, macos-usb)
 #   --sudo-pass PW   Optional sudo password (or export SUDO_PASS / standard interactive sudo)
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -145,6 +146,11 @@ die()  { printf 'Error: %s\n' "$*" >&2; exit 1; }
 info() { printf '[macOSOniPad] %s\n' "$*"; }
 warn() { printf '[macOSOniPad] Warning: %s\n' "$*" >&2; }
 
+print_usage() {
+    # The comment block at the top of this file
+    awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$REPO/run.sh"
+}
+
 banner() {
     printf '\n====================================================================\n'
     printf '  %s\n' "$*"
@@ -181,7 +187,7 @@ from pathlib import Path
 
 cfg_path, key, val = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 text = cfg_path.read_text(encoding="utf-8")
-escaped = val.replace("\\", "\\\\").replace('"', '\\"')
+escaped = re.sub(r'([\\"$`])', r"\\\1", val)
 line = f'export {key}="{escaped}"' if key.startswith("MACOSONIPAD_") else f'{key}="{escaped}"'
 pat = re.compile(rf'^(?:export\s+)?{re.escape(key)}=.*$', re.M)
 if pat.search(text):
@@ -223,6 +229,37 @@ detect_kdk_root() {
         fi
     done
     return 1
+}
+
+run_step() {
+    # Bash ignores `set -e` in everything that runs as an `if` condition, `( subshells )` included, so a
+    # failed step would carry on and report success. A separate process keeps `set -e` working.
+    "$REPO/run.sh" "$@"
+}
+
+is_complete_ipsw() {
+    [ -s "$1" ] && "$PYTHON" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).close()' "$1" 2>/dev/null
+}
+
+fetch_ipsw() {
+    # Downloads into <dest>.part, so that an interrupted download is resumed instead of taken for a full IPSW.
+    local url="$1" dest="$2" label="$3" part="$2.part"
+    if is_complete_ipsw "$dest"; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$dest")"
+    if [ -s "$dest" ]; then
+        warn "$dest is incomplete, continuing its download."
+        mv -f "$dest" "$part"
+    fi
+    if ! is_complete_ipsw "$part"; then
+        info "Downloading $label -> $dest..."
+        curl -fL -C - --progress-bar "$url" -o "$part" || \
+            die "Download of $label failed. Run the same command again to resume it."
+        is_complete_ipsw "$part" || \
+            die "The downloaded $label is damaged. Delete '$part' and run the same command again."
+    fi
+    mv -f "$part" "$dest"
 }
 
 run_sudo() {
@@ -490,14 +527,8 @@ cmd_setup() {
     ensure_kdk
 
     # 6. Auto-download iPadOS + macOS IPSWs (resumable curl) if missing
-    if [ ! -s "$IPAD_IPSW" ]; then
-        info "Downloading iPadOS IPSW ($IPAD_BUILD) -> $IPAD_IPSW..."
-        curl -fL -C - --progress-bar "$IPAD_IPSW_URL" -o "$IPAD_IPSW"
-    fi
-    if [ ! -s "$MAC_IPSW" ]; then
-        info "Downloading macOS IPSW ($MAC_BUILD) -> $MAC_IPSW..."
-        curl -fL -C - --progress-bar "$MAC_IPSW_URL" -o "$MAC_IPSW"
-    fi
+    fetch_ipsw "$IPAD_IPSW_URL" "$IPAD_IPSW" "iPadOS IPSW ($IPAD_BUILD)"
+    fetch_ipsw "$MAC_IPSW_URL" "$MAC_IPSW" "macOS IPSW ($MAC_BUILD)"
 
     # 7. Extract firmware + 22G100 iBoot-11881 iBSS/iBEC
     info "Extracting firmware components and proven 22G100 iBoot-11881..."
@@ -749,8 +780,8 @@ cmd_fetch_ticket() {
             info "Putting iPad into DFU via macvdmtool..."
             local vdm_out=""
             if ! vdm_out="$(run_sudo "$MACVDMTOOL" dfu 2>&1)" || \
-               printf '%s\n' "$vdm_out" | grep -q "No connection detected" || \
-               ! printf '%s\n' "$vdm_out" | grep -q "Rebooting target into DFU mode... OK"; then
+               grep -q "No connection detected" <<<"$vdm_out" || \
+               ! grep -qF "Rebooting target into DFU mode... OK" <<<"$vdm_out"; then
                 [ -n "$vdm_out" ] && printf '%s\n' "$vdm_out" >&2
                 warn "macvdmtool dfu failed. Check that you are using the Mac's DFU USB-C port and a USB-C 3.0+ data cable (not a charging cable)."
                 if ! ask_yes_no "Retry?" "Y"; then
@@ -777,8 +808,11 @@ cmd_fetch_ticket() {
 }
 
 cmd_stage_stick() {
-    local set="${1:-${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}}"
-    shift || true
+    local set="${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}"
+    if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
+        set="$1"
+        shift
+    fi
     "$REPO/scripts/stage-nvme-boot.sh" "$set" "$@"
 }
 
@@ -962,8 +996,11 @@ cmd_setup_stick() {
 }
 
 cmd_boot_nvme() {
-    local set="${1:-${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}}"
-    shift || true
+    local set="${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}"
+    if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
+        set="$1"
+        shift
+    fi
     local uart_secs=45
     local from_recovery=0 serial_ok=1
     while [ $# -gt 0 ]; do
@@ -1113,10 +1150,10 @@ cmd_dfu() {
     local out
     out="$(run_sudo "$MACVDMTOOL" dfu 2>&1)" || { printf '%s\n' "$out" >&2; die "macvdmtool dfu failed"; }
     printf '%s\n' "$out"
-    if printf '%s\n' "$out" | grep -q "No connection detected"; then
+    if grep -q "No connection detected" <<<"$out"; then
         die "No iPad detected on Mac DFU port. Reseat USB-C cable (or force-restart iPad: VolUp, VolDown, hold Power)."
     fi
-    if ! printf '%s\n' "$out" | grep -q "Rebooting target into DFU mode... OK"; then
+    if ! grep -qF "Rebooting target into DFU mode... OK" <<<"$out"; then
         die "macvdmtool did not confirm DFU reboot."
     fi
     # CRITICAL RULE: NEVER run `irecovery -q` or open the USB DFU device on the Mac here!
@@ -1196,7 +1233,7 @@ cmd_boot_from_recovery() {
     info "[4/6] Loading personalized coprocessor firmwares (GPU, SIO, AOP, ISP, AVE2, ANE)..."
     local ib="${IPAD_BUILD:?IPAD_BUILD unset}"
     local ipad_fw
-    ipad_fw="$(find "$SCRATCH_DIR/fw/ipad_${ib}" -maxdepth 1 -mindepth 1 -type d -name "${ib}__*" ! -name '._*' | head -n 1)"
+    ipad_fw="$(find "$SCRATCH_DIR/fw/ipad_${ib}" -maxdepth 1 -mindepth 1 -type d -name "${ib}__*" ! -name '._*' 2>/dev/null | head -n 1 || true)"
     local boot_board gfx_im4p sio_im4p board_aop board_isp board_ave board_ane
     boot_board="$(sed -n '1p' "$bd/BOARD.txt")"
     gfx_im4p="$(sed -n '2p' "$bd/BOARD.txt")"
@@ -1504,7 +1541,7 @@ cmd_delete_install() {
     local preview
     preview="$("$PYTHON" "$REPO/scripts/install-ramdisk.sh" delete-install --dry-run)"
     printf '%s\n' "$preview"
-    if printf '%s\n' "$preview" | grep -q "nothing to delete"; then
+    if grep -q "nothing to delete" <<<"$preview"; then
         return 0
     fi
 
@@ -1526,7 +1563,14 @@ ramdisk_answers() {
 }
 
 cmd_guided_boot() {
-    local mode="$1"
+    local mode="$1" uart_override=""
+    shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --uart-secs) uart_override="${2:?--uart-secs requires integer}"; shift 2 ;;
+            *) die "Unknown option: $1 (use [--uart-secs N])" ;;
+        esac
+    done
     local set uart_secs label use_nvme=0
     if [ "$mode" = "ramdisk" ]; then
         set="${RAMDISK_NAME:-ramdisk${IPAD_VERSION:-27.3.1}-${BOARD}}"
@@ -1542,6 +1586,7 @@ cmd_guided_boot() {
             label="macOS ${MAC_VERSION:-27.3.1} (USB upload + UART)"
         fi
     fi
+    uart_secs="${uart_override:-$uart_secs}"
 
     verify_bootset "$set"
     banner "Tethered Boot: $label"
@@ -1563,10 +1608,10 @@ cmd_guided_boot() {
         if [ "$usb_state" = "pwned_dfu" ]; then
             info "Detected iPad already in pwned DFU on Mac USB — skipping DFU entry and RP2350 steps."
             if [ "$use_nvme" -eq 1 ]; then
-                if ( cmd_boot_nvme "$set" --uart-secs "$uart_secs" ); then
+                if run_step boot "$set" --uart-secs "$uart_secs"; then
                     break
                 fi
-            elif ( cmd_ibss "$set" && cmd_boot_from_recovery "$set" --uart-secs "$uart_secs" ); then
+            elif run_step ibss "$set" && run_step boot-from-recovery "$set" --uart-secs "$uart_secs"; then
                 break
             fi
             if ramdisk_answers "$mode"; then break; fi
@@ -1580,10 +1625,10 @@ cmd_guided_boot() {
             if [[ "$rec_ver" == iBoot-11881* ]]; then
                 info "Detected iPad already in patched ${rec_ver} Recovery on Mac USB — skipping DFU and RP2350 steps."
                 if [ "$use_nvme" -eq 1 ]; then
-                    if ( cmd_boot_nvme "$set" --from-recovery --uart-secs "$uart_secs" ); then
+                    if run_step boot "$set" --from-recovery --uart-secs "$uart_secs"; then
                         break
                     fi
-                elif ( cmd_boot_from_recovery "$set" --uart-secs "$uart_secs" ); then
+                elif run_step boot-from-recovery "$set" --uart-secs "$uart_secs"; then
                     break
                 fi
                 if ramdisk_answers "$mode"; then break; fi
@@ -1609,10 +1654,10 @@ cmd_guided_boot() {
             if [ "$usb_state" = "pwned_dfu" ]; then
                 info "Detected iPad already in pwned DFU — skipping macvdmtool and RP2350 steps!"
                 if [ "$use_nvme" -eq 1 ]; then
-                    if ( cmd_boot_nvme "$set" --uart-secs "$uart_secs" ); then
+                    if run_step boot "$set" --uart-secs "$uart_secs"; then
                         break
                     fi
-                elif ( cmd_ibss "$set" && cmd_boot_from_recovery "$set" --uart-secs "$uart_secs" ); then
+                elif run_step ibss "$set" && run_step boot-from-recovery "$set" --uart-secs "$uart_secs"; then
                     break
                 fi
                 if ramdisk_answers "$mode"; then break; fi
@@ -1704,10 +1749,10 @@ cmd_guided_boot() {
         pause_enter "Press Return once the iPad is plugged back into your Mac DFU port..."
 
         if [ "$use_nvme" -eq 1 ]; then
-            if ( cmd_boot_nvme "$set" --uart-secs "$uart_secs" ); then
+            if run_step boot "$set" --uart-secs "$uart_secs"; then
                 break
             fi
-        elif ( cmd_ibss "$set" && cmd_boot_from_recovery "$set" --uart-secs "$uart_secs" ); then
+        elif run_step ibss "$set" && run_step boot-from-recovery "$set" --uart-secs "$uart_secs"; then
             break
         fi
 
@@ -1758,7 +1803,7 @@ cmd_wifi_join() {
     info "Joining Wi-Fi '$ssid' on iPad en0 via CoreWLAN over SBU UART..."
     local py_cmd
     py_cmd="$("$PYTHON" - "$ssid" "$pass" "$pubkey" <<'PY'
-import json, sys
+import json, shlex, sys
 ssid, pw, pub = sys.argv[1], sys.argv[2], sys.argv[3]
 js = (
     'ObjC.import("CoreWLAN");'
@@ -1773,7 +1818,7 @@ js = (
     '}'
 )
 lines = [
-    f"osascript -l JavaScript -e {json.dumps(js)} 2>&1",
+    f"osascript -l JavaScript -e {shlex.quote(js)} 2>&1",
     "ipconfig set en0 DHCP 2>/dev/null || true",
     "for t in 1 2 3 4 5 6; do",
     "  IP=$(ifconfig en0 | awk '/inet /{print $2; exit}')",
@@ -1786,8 +1831,8 @@ lines = [
 if pub:
     lines.append(
         f"mkdir -p /var/root/.ssh; chmod 700 /var/root/.ssh; "
-        f"grep -qxF {json.dumps(pub)} /var/root/.ssh/authorized_keys 2>/dev/null || "
-        f"printf '%s\\n' {json.dumps(pub)} >> /var/root/.ssh/authorized_keys; "
+        f"grep -qxF {shlex.quote(pub)} /var/root/.ssh/authorized_keys 2>/dev/null || "
+        f"printf '%s\\n' {shlex.quote(pub)} >> /var/root/.ssh/authorized_keys; "
         f"chmod 600 /var/root/.ssh/authorized_keys"
     )
 print("\n".join(lines))
@@ -1809,7 +1854,7 @@ cmd_detect_board() {
         info "Detected iPad: $det_board — $det_name ($det_soc) via $det_via"
         if [ "$save" -eq 1 ]; then
             set_config_var "BOARD" "$det_board"
-            reload_config
+            reload_config --reset-derived
             info "Saved BOARD=$det_board to $REPO/config.env"
         fi
         return 0
@@ -2108,7 +2153,7 @@ cmd_wizard_full() {
 
         printf '\nStreaming macOS onto the iPad over USB...\n'
         while true; do
-            if ( cmd_install ); then
+            if run_step install; then
                 reload_config
                 break
             fi
@@ -2222,6 +2267,18 @@ else
     shift
 fi
 
+# --sudo-pass works with every subcommand (uart-exec passes its arguments to the iPad unchanged)
+if [ "$SUB" != "uart-exec" ]; then
+    REST=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --sudo-pass) SUDO_PASS="${2:?--sudo-pass requires a password}"; export SUDO_PASS; shift 2 ;;
+            *) REST+=("$1"); shift ;;
+        esac
+    done
+    set -- ${REST[@]+"${REST[@]}"}
+fi
+
 case "$SUB" in
     wizard)             cmd_wizard "$@" ;;
     setup)              cmd_setup "$@" ;;
@@ -2254,8 +2311,9 @@ case "$SUB" in
     macos)              cmd_guided_boot macos "$@" ;;
     macos-usb)          cmd_guided_boot macos-usb "$@" ;;
     all)                cmd_wizard_full "$@" ;;
+    help|-h|--help)     print_usage ;;
     *)
-        sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
-        exit 0
+        print_usage >&2
+        die "Unknown subcommand: $SUB"
         ;;
 esac

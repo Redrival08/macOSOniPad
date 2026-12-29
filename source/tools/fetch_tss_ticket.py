@@ -18,6 +18,7 @@ Zero full IPSW downloads:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import plistlib
@@ -291,7 +292,9 @@ def main() -> int:
         donor_label = str(manifest_path)
     else:
         if args.ipsw_url:
-            ver, bld, url = "custom", "custom", args.ipsw_url
+            # One manifest cache per URL, otherwise a second URL would get the manifest of the first one
+            url_id = hashlib.sha256(args.ipsw_url.encode()).hexdigest()[:12]
+            ver, bld, url = "custom", f"custom-{url_id}", args.ipsw_url
         else:
             ver, bld, url = discover_latest_signed_ipsw(spec.product, ipsw_bin=ipsw_bin)
         donor_label = f"{spec.product} iPadOS {ver} ({bld})"

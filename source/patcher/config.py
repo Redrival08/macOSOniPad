@@ -20,22 +20,55 @@ import re
 from pathlib import Path
 
 
+_SHELL_TOKEN = re.compile(
+    r"\\(?P<esc>[\\\"$`])"
+    r"|\$\{(?P<dname>\w+):-(?P<default>(?:[^{}]|\{[^{}]*\})*)\}"
+    r"|\$\{(?P<bname>\w+)\}"
+    r"|\$(?P<name>\w+)"
+)
+
+
 def _read_config_env_var(var_name: str, repo: Path | None = None) -> str | None:
+    """Value of a plain assignment in config.env, without running a shell.
+
+    Knows quotes with spaces, backslash escapes, $VAR, ${VAR} and ${VAR:-default}.
+    """
     root = repo or Path(__file__).resolve().parent.parent
     cfg = root / "config.env"
     if not cfg.is_file():
         return None
-    for line in cfg.read_text(errors="replace").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        m = re.match(rf'^(?:export\s+)?{re.escape(var_name)}="\$\{{{re.escape(var_name)}:-([^}}]+)\}}"$', line)
+    text = cfg.read_text(errors="replace")
+    assigned: dict[str, str] = {}
+
+    def lookup(name: str) -> str:
+        if name in assigned:
+            return assigned[name]
+        if name in ("REPO", "PWD"):
+            return str(root)
+        return os.environ.get(name, "")
+
+    def expand(raw: str) -> str:
+        def repl(m: re.Match[str]) -> str:
+            if m["esc"]:
+                return m["esc"]
+            if m["dname"]:
+                return lookup(m["dname"]) or expand(m["default"])
+            return lookup(m["bname"] or m["name"])
+
+        return _SHELL_TOKEN.sub(repl, raw)
+
+    for line in text.splitlines():
+        m = re.match(
+            r"""\s*(?:export\s+)?(\w+)=(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"';]*))\s*(?:#.*)?$""", line
+        )
         if not m:
-            m = re.match(rf'^(?:export\s+)?{re.escape(var_name)}=["\']?([^"\'\s#]+)["\']?$', line)
-        if m:
-            val = m.group(1).replace("${REPO:-$PWD}", str(root)).replace("$REPO", str(root))
-            return val
-    return None
+            continue
+        name, double, single, bare = m.groups()
+        if single is not None:
+            assigned[name] = single
+        else:
+            assigned[name] = expand(double if double is not None else bare)
+    return assigned.get(var_name) or None
 
 
 def get_scratch_dir(repo: Path | None = None) -> Path:

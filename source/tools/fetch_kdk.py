@@ -153,6 +153,31 @@ def expand_kdk_dmg(dmg_path: Path, dest_dir: Path) -> Path:
     return kdk_root
 
 
+def part_path(path: Path) -> Path:
+    return path.with_name(path.name + ".part")
+
+
+def download_dmg(url: str, dmg_path: Path, size: int = 0) -> None:
+    """Download into <dmg>.part (resumable) and rename it once it is complete. size 0 means unknown."""
+    part = part_path(dmg_path)
+    have = part.stat().st_size if part.is_file() else 0
+    if size and have >= size:
+        # Nothing left to resume, and a full file only gets here if it could not be expanded
+        part.unlink()
+    r = subprocess.run(["curl", "-fL", "-C", "-", "--progress-bar", url, "-o", str(part)])
+    if r.returncode in (22, 33, 36) and not size and have:
+        # The server refuses to resume, which happens if the file was already complete or is not the same one
+        part.unlink(missing_ok=True)
+        r = subprocess.run(["curl", "-fL", "--progress-bar", url, "-o", str(part)])
+    if r.returncode != 0:
+        raise SystemExit(f"[fetch_kdk] Download failed (curl exit {r.returncode}). Run it again to resume.")
+    got = part.stat().st_size
+    if size and got != size:
+        part.unlink()
+        raise SystemExit(f"[fetch_kdk] {url} gave {got} bytes instead of {size}. Run it again.")
+    part.replace(dmg_path)
+
+
 def ensure_kdk(mac_build: str, scratch_dir: Path, fallback_url: str = "") -> Path:
     """Return an extracted KDK System/Library path, downloading & expanding if absent."""
     # Check existing local KDK first (supports both distribution KDK.pkg/Payload and flat Payload/)
@@ -175,8 +200,14 @@ def ensure_kdk(mac_build: str, scratch_dir: Path, fallback_url: str = "") -> Pat
         if p.is_file() and p.stat().st_size > 100_000_000 and not p.name.startswith("._")
     )
     if existing_dmgs:
-        print(f"[fetch_kdk] Expanding cached KDK {existing_dmgs[0]} -> {kdk_dir}...", file=sys.stderr)
-        return expand_kdk_dmg(existing_dmgs[0], kdk_dir)
+        cached = existing_dmgs[0]
+        print(f"[fetch_kdk] Expanding cached KDK {cached} -> {kdk_dir}...", file=sys.stderr)
+        try:
+            return expand_kdk_dmg(cached, kdk_dir)
+        except subprocess.CalledProcessError as exc:
+            # Versions without .part files left interrupted downloads under the final name
+            print(f"[fetch_kdk] {exc}\n[fetch_kdk] {cached} may be incomplete, checking its download...", file=sys.stderr)
+            cached.replace(part_path(cached))
 
     asset = resolve_kdk_asset(mac_build, fallback_url=fallback_url)
     target_tag = asset["tag"] or mac_build
@@ -191,10 +222,7 @@ def ensure_kdk(mac_build: str, scratch_dir: Path, fallback_url: str = "") -> Pat
         f"[fetch_kdk] Downloading KDK {target_tag} ({asset['match']}) from {asset['url']} -> {dmg_path}...",
         file=sys.stderr,
     )
-    subprocess.run(
-        ["curl", "-fL", "-C", "-", "--progress-bar", asset["url"], "-o", str(dmg_path)],
-        check=True,
-    )
+    download_dmg(asset["url"], dmg_path, int(asset.get("size") or 0))
     print(f"[fetch_kdk] Expanding KDK -> {train_dir}...", file=sys.stderr)
     return expand_kdk_dmg(dmg_path, train_dir)
 

@@ -25,7 +25,7 @@ case "$CMD" in
         "$@"
     ;;
   dry-test|test)
-    TMP_IM4M="$(mktemp /tmp/macosonipad_tss_drytest_${BOARD}.XXXXXX.im4m)"
+    TMP_IM4M="$(mktemp "/tmp/macosonipad_tss_drytest_${BOARD}.XXXXXX")"
     trap 'rm -f "$TMP_IM4M"' EXIT
     "$PYTHON" "$REPO/tools/fetch_tss_ticket.py" \
         --board "$BOARD" \

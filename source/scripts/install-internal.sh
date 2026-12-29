@@ -55,11 +55,12 @@ CONTAINER="${CONTAINER#/dev/}"
 [[ "$CONTAINER" =~ ^disk[0-9]+$ ]] || { echo "Invalid disk identifier: $CONTAINER" >&2; exit 1; }
 
 # Safety check: refuse internal host Mac disks
-if diskutil info "$CONTAINER" | grep -qi "Internal:.*Yes"; then
+DISK_INFO="$(diskutil info "$CONTAINER")"
+if grep -Eqi 'Internal:.*Yes|Device Location:.*Internal' <<<"$DISK_INFO"; then
     echo "Safety abort: $CONTAINER is an internal host Mac disk." >&2
     exit 1
 fi
-if ! diskutil info "$CONTAINER" | grep -qi "APFS Container"; then
+if ! grep -qi "APFS Container" <<<"$DISK_INFO"; then
     echo "Safety abort: $CONTAINER is not an APFS container." >&2
     exit 1
 fi

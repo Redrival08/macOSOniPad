@@ -18,8 +18,9 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 [ -f "$REPO/config.env" ] && source "$REPO/config.env" || source "$REPO/config.env.example"
 
-SET="${1:-${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}}"
-if [ $# -gt 0 ] && [[ "$1" != --* ]]; then
+SET="${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}"
+if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
+    SET="$1"
     shift
 fi
 
@@ -128,7 +129,7 @@ ACTIVE_ID="4d61634f534f6e6950616400000000000000000000000000000000000000000000000
 # Ensure all 6 personalized coprocessor IMG4s are freshly wrapped with the device APTicket
 mkdir -p "$PERSONAL_DIR"
 IB="${IPAD_BUILD:?IPAD_BUILD unset}"
-IPAD_FW="$(find "$SCRATCH_DIR/fw/ipad_${IB}" -maxdepth 1 -mindepth 1 -type d -name "${IB}__*" ! -name '._*' | head -n 1)"
+IPAD_FW="$(find "$SCRATCH_DIR/fw/ipad_${IB}" -maxdepth 1 -mindepth 1 -type d -name "${IB}__*" ! -name '._*' 2>/dev/null | head -n 1 || true)"
 BOOT_BOARD="$(sed -n '1p' "$BD/BOARD.txt")"
 GFX_IM4P="$(sed -n '2p' "$BD/BOARD.txt")"
 SIO_IM4P="$(sed -n '3p' "$BD/BOARD.txt")"
@@ -223,7 +224,7 @@ case "$TARGET_MODE" in
     dir)
         echo "[*] Installing into local Preboot directory $LOCAL_DIR..."
         mkdir -p "$LOCAL_DIR"
-        TMP_TAR="$(mktemp "${TMPDIR:-/tmp}/nvme-fsboot.XXXXXX.tar")"
+        TMP_TAR="$(mktemp "${TMPDIR:-/tmp}/nvme-fsboot.XXXXXX")"
         build_root_wheel_tar "$TMP_TAR"
         tar -C "$LOCAL_DIR" -xf "$TMP_TAR"
         chmod 0755 "$LOCAL_DIR"
@@ -232,7 +233,7 @@ case "$TARGET_MODE" in
     ramdisk)
         [ -n "$RAMDISK_DEV" ] || { echo "Error: PREBOOT_SPEC not set — pass --ramdisk /dev/disk1sN" >&2; exit 1; }
         echo "[*] Streaming NVMe fsboot payload over USB via ipad_ramdiskd -> $RAMDISK_DEV..."
-        TMP_TAR="$(mktemp "${TMPDIR:-/tmp}/nvme-fsboot.XXXXXX.tar")"
+        TMP_TAR="$(mktemp "${TMPDIR:-/tmp}/nvme-fsboot.XXXXXX")"
         build_root_wheel_tar "$TMP_TAR"
         "$PYTHON" "$REPO/scripts/install-ramdisk.sh" install "$TMP_TAR" --existing-dev "$RAMDISK_DEV" --no-config-update
         printf '%s (%s via ramdisk)\n' "$SET" "$RAMDISK_DEV" > "$PERSONAL_DIR/.nvme_stick_staged"
@@ -241,7 +242,7 @@ case "$TARGET_MODE" in
         ;;
     ssh)
         echo "[*] Uploading NVMe fsboot files to $SSH_TARGET:$SSH_PORT:/System/Volumes/Preboot..."
-        TMP_TAR="$(mktemp "${TMPDIR:-/tmp}/nvme-fsboot.XXXXXX.tar")"
+        TMP_TAR="$(mktemp "${TMPDIR:-/tmp}/nvme-fsboot.XXXXXX")"
         build_root_wheel_tar "$TMP_TAR"
         ssh -o ConnectTimeout=8 -p "$SSH_PORT" "$SSH_TARGET" \
             'tar --no-same-owner -C /System/Volumes/Preboot -xf - && chown root:wheel /System/Volumes/Preboot && chmod 0755 /System/Volumes/Preboot && chown -Rh root:wheel /System/Volumes/Preboot/active /System/Volumes/Preboot/'"$ACTIVE_ID"' && sync && ls -ld /System/Volumes/Preboot && ls -lh /System/Volumes/Preboot/active /System/Volumes/Preboot/'"$ACTIVE_ID"'/usr/standalone/firmware/FUD/ /System/Volumes/Preboot/'"$ACTIVE_ID"'/System/Library/Caches/com.apple.kernelcaches/' \

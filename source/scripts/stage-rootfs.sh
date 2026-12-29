@@ -388,7 +388,7 @@ else
 fi
 _DSC_ISA_FLAGS=()
 case "${BOARD:-j417}" in
-    j417|j418|j420|j421|j317|j318|j320|j321) ;; # T8027 (A12X/A12Z) uses 47-bit VA (T0SZ=17) -> keep stock 47-bit ISA_MASK
+    j417|j418|j420|j421|j317|j318|j320|j321|j317x|j318x|j320x|j321x) ;; # T8027 (A12X/A12Z) uses 47-bit VA (T0SZ=17) -> keep stock 47-bit ISA_MASK
     *) _DSC_ISA_FLAGS=(--narrow-isa-mask) ;;    # T8020 (A12) uses 39-bit VA -> narrow ISA_MASK to 43-bit
 esac
 "$PYTHON" "$REPO/tools/patch_dsc.py" "$TARGET_DYLD" --ref-dsc "$DSC_DIR/dyld_shared_cache_arm64e" --cdhash-out "$SCRATCH_DIR/dsc_mac_${MB}/patched_dsc_cdhashes.txt" ${_DSC_ISA_FLAGS[@]+"${_DSC_ISA_FLAGS[@]}"}
@@ -553,7 +553,7 @@ extract_and_retag() {
     elif ! xcrun dyld_info -validate_only "$RETAG_CACHE/$name" >/dev/null 2>&1; then
         echo "  [*] Cached $name failed dyld_info -validate_only; rebuilding via uncache_g9g12.sh..."
         need_build=1
-    elif ! otool -l "$RETAG_CACHE/$name" | grep -q "LC_DYLD_CHAINED_FIXUPS"; then
+    elif ! otool -l "$RETAG_CACHE/$name" | grep "LC_DYLD_CHAINED_FIXUPS" >/dev/null; then
         echo "  [*] Cached $name lacks LC_DYLD_CHAINED_FIXUPS; rebuilding via uncache_g9g12.sh..."
         need_build=1
     fi
@@ -589,7 +589,7 @@ extract_and_retag "/System/Library/Extensions/AGXMetalA12.bundle/AGXMetalA12" \
                   "AGXMetalA12" "$A12_DST/Contents/MacOS/AGXMetalA12" \
                   --add-dylib "@loader_path/../Frameworks/libagxa12_macos_glue.dylib"
 if [ -f "$REPO/out/shims/AGXMetalA12_x86_64" ]; then
-    if lipo -info "$A12_DST/Contents/MacOS/AGXMetalA12" 2>/dev/null | grep -q "Non-fat"; then
+    if lipo -info "$A12_DST/Contents/MacOS/AGXMetalA12" 2>/dev/null | grep "Non-fat" >/dev/null; then
         A12_ARM64E="$A12_DST/Contents/MacOS/AGXMetalA12.arm64e"
         mv "$A12_DST/Contents/MacOS/AGXMetalA12" "$A12_ARM64E"
     else
@@ -903,7 +903,7 @@ if [ -f "$IPAD_MNT/usr/sbin/BTLEServer" ]; then
         --replace-dylib "/System/Library/PrivateFrameworks/StudyLog.framework/StudyLog=/usr/local/lib/libbtleserver_stub_sl.dylib" \
         --replace-dylib "/System/Library/PrivateFrameworks/VisualVoicemail.framework/VisualVoicemail=/usr/local/lib/libbtleserver_stub_vv.dylib" \
         -o "$TARGET/usr/sbin/BTLEServer" "$IPAD_MNT/usr/sbin/BTLEServer"
-    if /usr/bin/dyld_info -imports "$TARGET/usr/sbin/BTLEServer" 2>&1 | grep -q "duplicate linked dylib"; then
+    if /usr/bin/dyld_info -imports "$TARGET/usr/sbin/BTLEServer" 2>&1 | grep "duplicate linked dylib" >/dev/null; then
         echo "Error: BTLEServer has duplicate linked dylibs." >&2
         exit 1
     fi
@@ -1238,7 +1238,7 @@ if [ -d "$TARGET/System/Volumes/Preboot/Cryptexes/OS" ]; then
         [ -e "$TARGET/usr/lib/$bn" ] || ln -sfn "/System/Cryptexes/OS/usr/lib/$bn" "$TARGET/usr/lib/$bn"
     done
     while IFS= read -r -d '' cf; do
-        rel="${cf#$TARGET/System/Volumes/Preboot/Cryptexes/OS}"
+        rel="${cf#"$TARGET"/System/Volumes/Preboot/Cryptexes/OS}"
         if [ ! -e "$TARGET$rel" ]; then
             mkdir -p "$(dirname "$TARGET$rel")"
             ln -sfn "/System/Cryptexes/OS$rel" "$TARGET$rel"
@@ -2226,7 +2226,7 @@ for g9bin in \
     "$TARGET/System/Library/PrivateFrameworks/AGXGPURawCounterG9G12.framework/AGXGPURawCounterG9G12" \
     "$TARGET/System/Library/Extensions/AGXGPURawCounterBundleG9G12.bundle/AGXGPURawCounterBundleG9G12"; do
     xcrun dyld_info -validate_only "$g9bin" >/dev/null || { echo "Verification failed: dyld_info -validate_only failed on $g9bin" >&2; exit 1; }
-    otool -l "$g9bin" | grep -q "LC_DYLD_CHAINED_FIXUPS" || { echo "Verification failed: missing LC_DYLD_CHAINED_FIXUPS on $g9bin" >&2; exit 1; }
+    otool -l "$g9bin" | grep "LC_DYLD_CHAINED_FIXUPS" >/dev/null || { echo "Verification failed: missing LC_DYLD_CHAINED_FIXUPS on $g9bin" >&2; exit 1; }
     codesign -v --strict "$g9bin" || { echo "Verification failed: codesign failed on $g9bin" >&2; exit 1; }
 done
 echo "  [OK] All critical boot, uncached G9G12 GPU (dyld_info + codesign), Wi-Fi, AppOS Cryptex (Safari), patched DSC, and LaunchDaemon artifacts verified!"

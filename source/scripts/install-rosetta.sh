@@ -20,8 +20,9 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 [ -f "$REPO/config.env" ] && source "$REPO/config.env" || source "$REPO/config.env.example"
 
-SET="${1:-${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}}"
-if [ $# -gt 0 ] && [[ "$1" != --* ]]; then
+SET="${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}"
+if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
+    SET="$1"
     shift
 fi
 
@@ -275,7 +276,7 @@ else
 fi
 
 # Build root:wheel PAX archive for Data payload (Library/Apple + agx_metal_proxy LaunchDaemon)
-TMP_DATA_TAR="$(mktemp "${TMPDIR:-/tmp}/rosetta-data.XXXXXX.tar")"
+TMP_DATA_TAR="$(mktemp "${TMPDIR:-/tmp}/rosetta-data.XXXXXX")"
 "$PYTHON" - "$STAGE_DATA" "$TMP_DATA_TAR" <<'PY'
 import sys, tarfile
 from pathlib import Path
@@ -303,6 +304,7 @@ case "$TARGET_MODE" in
         fi
         echo "  [*] Installing /Library/Apple Rosetta translator libraries & agx_metal_proxy LaunchDaemon..."
         ssh -o ConnectTimeout=8 -p "$SSH_PORT" "$SSH_TARGET" '
+            set -e
             mkdir -p /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld
             tar --no-same-owner -C / -xf -
             chown -Rh root:wheel /Library/Apple/usr /Library/LaunchDaemons/com.macosonipad.agx_metal_proxy.plist
@@ -315,6 +317,7 @@ case "$TARGET_MODE" in
             scp -P "$SSH_PORT" "$TRANSPLANTED_DIR/rosetta_runtime" "$SSH_TARGET:/usr/libexec/rosetta/runtime.new"
             scp -P "$SSH_PORT" "$TRANSPLANTED_DIR/oahd-helper" "$SSH_TARGET:/usr/libexec/rosetta/oahd-helper.new"
             ssh -o ConnectTimeout=8 -p "$SSH_PORT" "$SSH_TARGET" '
+                set -e
                 mv -f /usr/libexec/rosetta/runtime.new /usr/libexec/rosetta/runtime
                 mv -f /usr/libexec/rosetta/oahd-helper.new /usr/libexec/rosetta/oahd-helper
                 chown root:wheel /usr/libexec/rosetta/runtime /usr/libexec/rosetta/oahd-helper
@@ -334,6 +337,7 @@ case "$TARGET_MODE" in
             "$SSH_TARGET:/System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld/"
 
         ssh -o ConnectTimeout=8 -p "$SSH_PORT" "$SSH_TARGET" '
+            set -e
             chown -R root:wheel /System/Volumes/Preboot/Cryptexes/Rosetta
             chmod 755 /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld/*
             sync
@@ -348,7 +352,7 @@ case "$TARGET_MODE" in
         "$PYTHON" "$REPO/scripts/install-ramdisk.sh" install "$TMP_DATA_TAR" --existing-dev "$DATA_DEV" --no-config-update
 
         echo "  [*] Packaging & streaming Preboot Rosetta Cryptex (~16.3 GB) -> $PREBOOT_DEV..."
-        TMP_PREBOOT_TAR="$(mktemp "${TMPDIR:-/tmp}/rosetta-preboot.XXXXXX.tar")"
+        TMP_PREBOOT_TAR="$(mktemp "${TMPDIR:-/tmp}/rosetta-preboot.XXXXXX")"
         "$PYTHON" - "$ROSETTA_SRC_DYLD" "$AOT_SC_CACHE_DIR" "$TMP_PREBOOT_TAR" <<'PY'
 import sys, tarfile
 from pathlib import Path

@@ -142,8 +142,10 @@ if [ ! -s "$DEC_22G100/iBSS.${IBOOT_TAG}.raw" ] || [ ! -s "$DEC_22G100/iBEC.${IB
     "$IPSW" download ipsw --device "${DEVICE_MODEL_RESOLVED:-$DEVICE_MODEL}" --version 18.6.2 \
         --pattern "^Firmware/dfu/iB(SS|EC)\\.${IBOOT_TAG}\\.RELEASE\\.im4p\$" \
         --output "$FW/ipad_22G100" -y
-    IM4P_DIR="$(find "$FW/ipad_22G100" -type d -name "dfu" ! -path '*/._*' | head -n 1)"
-    [ -n "$IM4P_DIR" ] || { echo "Error: 22G100 dfu directory not found under $FW/ipad_22G100" >&2; exit 1; }
+    # Look for the image itself: after switching boards there is one dfu directory per device
+    IBSS_IM4P="$(find "$FW/ipad_22G100" -type f -name "iBSS.${IBOOT_TAG}.RELEASE.im4p" ! -path '*/._*' | head -n 1)"
+    [ -n "$IBSS_IM4P" ] || { echo "Error: 22G100 iBSS.${IBOOT_TAG} not found under $FW/ipad_22G100" >&2; exit 1; }
+    IM4P_DIR="$(dirname "$IBSS_IM4P")"
     "$IPSW" img4 im4p extract "$IM4P_DIR/iBSS.${IBOOT_TAG}.RELEASE.im4p" -o "$DEC_22G100/iBSS.${IBOOT_TAG}.raw"
     "$IPSW" img4 im4p extract "$IM4P_DIR/iBEC.${IBOOT_TAG}.RELEASE.im4p" -o "$DEC_22G100/iBEC.${IBOOT_TAG}.raw"
 fi

@@ -174,6 +174,16 @@ def connect_with_iproxy(port: int, start_iproxy: bool) -> tuple[socket.socket, s
     raise SystemExit(f"Could not connect to ipad_ramdiskd on 127.0.0.1:{port}: {last_err or 'no answer'}{usb_hint()}")
 
 
+def resolve_personal_dir(repo: Path) -> Path:
+    """The PERSONAL_DIR that run.sh uses. It does not export the variable, so read config.env as well."""
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+    from patcher.config import _read_config_env_var, get_scratch_dir
+
+    personal_dir = _read_config_env_var("PERSONAL_DIR", repo) or os.environ.get("PERSONAL_DIR")
+    return Path(personal_dir) if personal_dir else get_scratch_dir(repo) / "personal"
+
+
 def _set_cfg_var(txt: str, key: str, val: str, exported: bool = False) -> str:
     line = f'export {key}="{val}"' if exported else f'{key}="{val}"'
     pat = re.compile(rf"^(?:export\s+)?{re.escape(key)}=.*$", re.M)
@@ -214,17 +224,9 @@ def update_config_env_split(
         f"Updated {cfg}: MACOSONIPAD_VOLUME_LAYOUT=split, ROOT_DEV=rd={sys_slice}, "
         f"SYSTEM={sys_dev}, DATA={data_dev}, PREBOOT={preboot_dev}, VM={vm_dev}"
     )
-    personal_dir = os.environ.get("PERSONAL_DIR")
-    if not personal_dir:
-        m_sd = re.search(r'^\s*(?:export\s+)?SCRATCH_DIR="?([^"\n]+)"?', txt, re.M)
-        if m_sd and "$" not in m_sd.group(1):
-            personal_dir = str(Path(m_sd.group(1)) / "personal")
-    if personal_dir:
-        pdir = Path(personal_dir)
-        pdir.mkdir(parents=True, exist_ok=True)
-        (pdir / ".macos_installed").write_text(
-            f"{sys_dev} (Data={data_dev} Preboot={preboot_dev} VM={vm_dev})\n"
-        )
+    pdir = resolve_personal_dir(repo)
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / ".macos_installed").write_text(f"{sys_dev} (Data={data_dev} Preboot={preboot_dev} VM={vm_dev})\n")
 
 
 MACOS_VOLUME_NAMES = {"Macintosh HD", "Data", "Preboot", "VM", "macOS-iPad"}
@@ -324,19 +326,11 @@ def check_free_space(sock: socket.socket, tars: list[Path]) -> None:
 
 
 def clear_install_markers(repo: Path) -> None:
-    personal_dir = os.environ.get("PERSONAL_DIR")
-    cfg = repo / "config.env"
-    if not personal_dir and cfg.is_file():
-        txt = cfg.read_text()
-        m_sd = re.search(r'^\s*(?:export\s+)?SCRATCH_DIR="?([^"\n]+)"?', txt, re.M)
-        if m_sd and "$" not in m_sd.group(1):
-            personal_dir = str(Path(m_sd.group(1)) / "personal")
-    if personal_dir:
-        pdir = Path(personal_dir)
-        for marker in (".macos_installed", ".nvme_stick_staged"):
-            mp = pdir / marker
-            if mp.exists():
-                mp.unlink()
+    pdir = resolve_personal_dir(repo)
+    for marker in (".macos_installed", ".nvme_stick_staged"):
+        mp = pdir / marker
+        if mp.exists():
+            mp.unlink()
 
 
 def create_apfs_volume(sock: socket.socket, volname: str) -> str:
@@ -584,7 +578,7 @@ def main() -> None:
                 while rem > 0:
                     chunk = sock.recv(min(65536, rem))
                     if not chunk:
-                        raise SystemExit("Truncated transfer")
+                        raise SystemExit(f"Truncated transfer, {args.local} is missing {rem} of {sz} bytes")
                     f.write(chunk)
                     rem -= len(chunk)
             print(f"Downloaded {sz} bytes -> {args.local}")
@@ -594,7 +588,10 @@ def main() -> None:
             if recv_line(sock) != "READY":
                 raise SystemExit("Device rejected PUT")
             sock.sendall(data)
-            print(recv_line(sock))
+            resp = recv_line(sock)
+            if not resp.startswith("OK"):
+                raise SystemExit(f"Device failed to write {args.remote}: {resp or '<EOF>'}")
+            print(resp)
         elif args.cmd == "install-split":
             print(
                 "Note: The progress bar on the iPad screen stays static during ramdisk install "
